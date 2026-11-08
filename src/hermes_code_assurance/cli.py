@@ -6,10 +6,14 @@ import argparse
 import json
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="assure", description="Code Assurance Engine (read-only default; execution gated)"
-    )
+def register_subparsers(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
+    """Add the `assure` subcommand tree to *parser* and return it.
+
+    Both entry points use this: `build_parser()` for the standalone/`/assure` surface, and the
+    Hermes host adapter's `_cli_setup(subparser)` for `hermes assure ...`. Sharing the tree is
+    what keeps the two surfaces from drifting; the adapter must configure the parser it is
+    given rather than build a private one.
+    """
     subs = parser.add_subparsers(dest="subcommand", required=True)
 
     sub = subs.add_parser("inspect", help="read-only candidate inventory + proposed contract draft")
@@ -21,7 +25,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub = subs.add_parser("plan", help="freeze a reviewed check contract onto an assessment")
     sub.add_argument("--state-dir", default=None)
     sub.add_argument("--assessment", default=None)
-    sub.add_argument("--contract-json", required=True)
+    sub.add_argument(
+        "--contract-json", required=True, help="path to a CheckContract JSON file, or '-'"
+    )
 
     sub = subs.add_parser("approve", help="owner gate: a signed bundle completes contract review")
     sub.add_argument("--assessment", required=True)
@@ -52,13 +58,24 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run(argv: list[str] | None, *, state_dir=None) -> str:
-    """Shared service call path. `state_dir` is supplied by the host adapter (plugin data dir)."""
-    parser = build_parser()
-    args = parser.parse_args(argv)
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="assure", description="Code Assurance Engine (read-only default; execution gated)"
+    )
+    return register_subparsers(parser)
+
+
+def dispatch(args: argparse.Namespace, *, state_dir=None) -> str:
+    """Shared service call path for an already-parsed namespace.
+
+    `state_dir` is the host adapter's trusted plugin data dir; an explicit `--state-dir` on the
+    parsed arguments wins. Both the `assure` CLI and `hermes assure` go through here, so there is
+    exactly one execution path behind every host surface.
+    """
     from hermes_code_assurance import service
 
-    resolved = state_dir if args.state_dir is None else args.state_dir
+    explicit = getattr(args, "state_dir", None)
+    resolved = state_dir if explicit is None else explicit
     subcommand = args.subcommand
     if subcommand == "inspect":
         return json.dumps(
@@ -111,3 +128,10 @@ def run(argv: list[str] | None, *, state_dir=None) -> str:
     if subcommand == "report":
         return json.dumps(service.report(resolved, args.assessment, fmt=args.fmt), sort_keys=True)
     raise ValueError(f"unknown subcommand {subcommand}")
+
+
+def run(argv: list[str] | None, *, state_dir=None) -> str:
+    """Parse *argv* against the standalone tree, then hand off to `dispatch`."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return dispatch(args, state_dir=state_dir)

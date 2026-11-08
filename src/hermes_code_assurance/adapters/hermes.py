@@ -12,6 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from hermes_code_assurance.adapters_scope import SecurityRefusal, StateRootUnavailable
+from hermes_code_assurance.candidate import RefRefused
 
 _TOOLSET = "code-assurance"
 _PLUGIN_DIR_NAME = "code-assurance-engine"
@@ -82,7 +83,14 @@ def _data_dir() -> Path:  # kept name for backwards-compat within the adapter
 def _tool_schemas():
     """Every handler resolves its state dir PER CALL through the C4 ladder (trusted override,
     args override guarded to permitted roots, or the host-active plugin-data root). Refusals
-    propagate as SecurityRefusal/StateRootUnavailable — never a silent fallback, never a write."""
+    propagate as SecurityRefusal/StateRootUnavailable/RefRefused — never a silent fallback,
+    never a write.
+
+    Each entry registers as a complete Hermes tool object: ``{"name", "description",
+    "parameters"}``. Hermes reads ``name``/``description``/``parameters`` off that object and
+    substitutes an EMPTY parameters object when the key is absent, so handing it a bare JSON
+    Schema reached the model as six tools with no name, no description and no arguments.
+    """
     from hermes_code_assurance import service
 
     def state_root(args):
@@ -93,85 +101,119 @@ def _tool_schemas():
             root = state_root(args)
             try:
                 return _json(fn(root, args))
-            except (SecurityRefusal, StateRootUnavailable) as exc:
+            except (SecurityRefusal, StateRootUnavailable, RefRefused) as exc:
                 return _json({"refused": True, "error": f"{type(exc).__name__}: {exc}"})
         return call
 
+    def tool(name, description, parameters, handler):
+        return {
+            "schema": {"name": name, "description": description, "parameters": parameters},
+            "handler": handler,
+        }
+
     return {
-        "assure_inspect": {
-            "schema": {
+        "assure_inspect": tool(
+            "assure_inspect",
+            "Read-only candidate inventory + non-executable contract proposal.",
+            {
                 "type": "object",
                 "properties": {
-                    "repo": {"type": "string"}, "state_dir": {"type": "string"},
-                    "base": {"type": "string"}, "head": {"type": "string"},
+                    "repo": {"type": "string", "description": "Repository or directory to inventory"},
+                    "state_dir": {"type": "string", "description": "State root inside a permitted root"},
+                    "base": {"type": "string", "description": "Base git revision (a commit-ish, never an option)"},
+                    "head": {"type": "string", "description": "Head git revision (a commit-ish, never an option)"},
                 },
                 "required": ["repo"],
             },
-            "handler": handler_for(
+            handler_for(
                 lambda root, args: service.inspect_candidate(
                     root, args["repo"], base=args.get("base"), head=args.get("head")
                 )
             ),
-            "description": "Read-only candidate inventory + non-executable contract proposal.",
-        },
-        "assure_plan_checks": {
-            "schema": {
+        ),
+        "assure_plan_checks": tool(
+            "assure_plan_checks",
+            "Freeze a reviewed CheckContract v1 onto an assessment.",
+            {
                 "type": "object",
                 "properties": {
                     "state_dir": {"type": "string"},
-                    "contract": {"type": "object"},
+                    "contract": {"type": "object", "description": "Reviewed CheckContract v1"},
                     "assessment_id": {"type": "string"},
                 },
                 "required": ["contract"],
             },
-            "handler": handler_for(
+            handler_for(
                 lambda root, args: service.plan_checks(
                     root, args["contract"], args.get("assessment_id")
                 )
             ),
-            "description": "Freeze a reviewed CheckContract v1 onto an assessment.",
-        },
-        "assure_status": {
-            "schema": {"type": "object", "properties": {"assessment_id": {"type": "string"},
-                                                       "state_dir": {"type": "string"}},
-                       "required": ["assessment_id"]},
-            "handler": handler_for(
+        ),
+        "assure_status": tool(
+            "assure_status",
+            "Assessment state + per-check statuses.",
+            {
+                "type": "object",
+                "properties": {
+                    "assessment_id": {"type": "string"},
+                    "state_dir": {"type": "string"},
+                },
+                "required": ["assessment_id"],
+            },
+            handler_for(
                 lambda root, args: service.status(root, args["assessment_id"])
             ),
-            "description": "Assessment state + per-check statuses.",
-        },
-        "assure_verify": {
-            "schema": {"type": "object", "properties": {"assessment_id": {"type": "string"},
-                                                       "state_dir": {"type": "string"}},
-                       "required": ["assessment_id"]},
-            "handler": handler_for(
+        ),
+        "assure_verify": tool(
+            "assure_verify",
+            "Reverify persisted receipts (identity layers) and compute overall.",
+            {
+                "type": "object",
+                "properties": {
+                    "assessment_id": {"type": "string"},
+                    "state_dir": {"type": "string"},
+                },
+                "required": ["assessment_id"],
+            },
+            handler_for(
                 lambda root, args: service.verify(root, args["assessment_id"])
             ),
-            "description": "Reverify persisted receipts (identity layers) and compute overall.",
-        },
-        "assure_report": {
-            "schema": {"type": "object", "properties": {"assessment_id": {"type": "string"},
-                                                       "state_dir": {"type": "string"},
-                                                       "fmt": {"enum": ["markdown", "json"]}},
-                       "required": ["assessment_id"]},
-            "handler": handler_for(
+        ),
+        "assure_report": tool(
+            "assure_report",
+            "Render the scoped private assessment report (markdown/json).",
+            {
+                "type": "object",
+                "properties": {
+                    "assessment_id": {"type": "string"},
+                    "state_dir": {"type": "string"},
+                    "fmt": {"enum": ["markdown", "json"]},
+                },
+                "required": ["assessment_id"],
+            },
+            handler_for(
                 lambda root, args: service.report(root, args["assessment_id"],
                                                   fmt=args.get("fmt", "markdown"))
             ),
-            "description": "Render the scoped private assessment report (markdown/json).",
-        },
-        "assure_run": {
-            "schema": {"type": "object", "properties": {"assessment_id": {"type": "string"},
-                                                       "repo": {"type": "string"},
-                                                       "state_dir": {"type": "string"}},
-                       "required": ["assessment_id"]},
-            "handler": handler_for(
+        ),
+        "assure_run": tool(
+            "assure_run",
+            "SOLE repository-code-executing tool; refuses unless state is APPROVED and the venue "
+            "gates pass; records NOT_APPROVED otherwise.",
+            {
+                "type": "object",
+                "properties": {
+                    "assessment_id": {"type": "string"},
+                    "repo": {"type": "string"},
+                    "state_dir": {"type": "string"},
+                },
+                "required": ["assessment_id"],
+            },
+            handler_for(
                 lambda root, args: service.run_checks(root, args["assessment_id"],
                                                       caller="plugin-tool")
             ),
-            "description": "SOLE repository-code-executing tool; refuses unless state is "
-                           "APPROVED and the venue gates pass; records NOT_APPROVED otherwise.",
-        },
+        ),
     }
 
 
@@ -191,9 +233,35 @@ def _slash_handler():
 
 
 def _cli_setup(subparser):
+    """Register the `assure` subcommand tree on the subparser the HOST provides.
+
+    The host calls this with the parser it created for `hermes assure`, so the arguments must be
+    added to THAT object. Building a private parser here left `hermes assure` with no arguments
+    at all while still reporting the surface as registered.
+    """
     from hermes_code_assurance import cli as cli_mod
 
-    return cli_mod.build_parser()
+    return cli_mod.register_subparsers(subparser)
+
+
+def _cli_handler(args) -> int:
+    """Dispatch `hermes assure <subcommand>` through the shared `cli.dispatch` path.
+
+    Returns a process exit code: 0 on success, 1 on any refusal or failure, so a shell can gate
+    on it. The state root is the trusted plugin data dir unless the subcommand carried an
+    explicit `--state-dir`.
+    """
+    from hermes_code_assurance import cli as cli_mod
+
+    try:
+        root = getattr(args, "state_dir", None)
+        if root is None:
+            root = _data_dir()
+        print(cli_mod.dispatch(args, state_dir=str(root)))
+        return 0
+    except Exception as exc:  # noqa: BLE001 — CLI surfaces report, never traceback
+        print(f"assure error: {type(exc).__name__}: {exc}")
+        return 1
 
 
 def register_plugin(ctx, state_dir=None) -> dict:
@@ -204,7 +272,7 @@ def register_plugin(ctx, state_dir=None) -> dict:
     for name, item in _tool_schemas().items():
         if callable(getattr(ctx, "register_tool", None)):
             ctx.register_tool(name, _TOOLSET, item["schema"], item["handler"],
-                              description=item["description"])
+                              description=item["schema"]["description"])
             report["registered_tools"] += 1
         else:
             report["skipped_surfaces"].append(f"tool:{name}")
@@ -226,7 +294,7 @@ def register_plugin(ctx, state_dir=None) -> dict:
             ctx.register_cli_command(
                 "assure", help="Code Assurance Engine (read-only default; gated execution)",
                 setup_fn=_cli_setup,
-                handler_fn=None,
+                handler_fn=_cli_handler,
                 description="Change-assurance engine CLI subcommand tree.",
             )
             report["commands"].append("hermes assure")

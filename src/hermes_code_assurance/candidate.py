@@ -9,6 +9,7 @@ Ignored files and policy inputs (symlink/LFS) are recorded as data, never execut
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -20,6 +21,18 @@ from .jsonio import canonical_json, sha256_hex
 DEFAULT_MAX_FILES = 5000
 DEFAULT_MAX_FILE_BYTES = 2_000_000
 GIT_TIMEOUT_SECONDS = 30
+
+# A resolved commit identity: 40 hex (sha1) or 64 hex (sha256 object format).
+_COMMIT_SHA = re.compile(r"\A(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+
+
+class RefRefused(RuntimeError):
+    """A supplied git ref is option-like, empty or not a commit: refuse before invoking git.
+
+    Model-supplied refs (`base`/`head`) must never reach git as raw text. A leading `-` makes
+    git parse the value as an OPTION — `--output=<path>` turns a read-only inventory into an
+    arbitrary-path write. Refusal is the contract: no git call, no file, no state change.
+    """
 
 
 def scrubbed_git_env() -> dict[str, str]:
@@ -114,13 +127,54 @@ class GitCandidateReader:
             i += 1
         return rows
 
+    def _resolve_commit(self, repo: Path, ref: str, field: str) -> str:
+        """Resolve a model-supplied ref to a commit SHA, or refuse.
+
+        Two gates, in order:
+        1. an option-like (leading `-`) or empty value is refused outright — git would read it
+           as an option rather than a revision;
+        2. the value is resolved behind `--end-of-options` with a `^{commit}` suffix, so only a
+           real commit passes and the caller only ever forwards a 40/64-hex SHA.
+
+        `--end-of-options` before the revision is the same guard inside every downstream call;
+        forwarding a hex SHA means the revision text can never be reinterpreted as an option.
+        """
+        if not isinstance(ref, str) or not ref or ref.startswith("-"):
+            raise RefRefused(
+                f"{field} ref {ref!r} is empty or option-like (leading '-'): refusing to pass "
+                "a model-supplied value to git, which would read it as an option"
+            )
+        try:
+            out = self._git(
+                repo, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}"
+            )
+        except RuntimeError as exc:
+            # A ref that git cannot verify is a refusal, not an internal error.
+            raise RefRefused(
+                f"{field} ref {ref!r} does not resolve to a commit in this repository: "
+                f"refusing ({str(exc)[:160]})"
+            ) from exc
+        sha = out.decode("utf-8", errors="replace").strip()
+        if not _COMMIT_SHA.match(sha):
+            raise RefRefused(
+                f"{field} ref {ref!r} did not resolve to a single commit (got {sha[:80]!r}): "
+                "refusing"
+            )
+        return sha
+
     def _committed_changes(self, repo: Path, base: str, head: str | None) -> list[dict]:
+        base_sha = self._resolve_commit(repo, base, "base")
+        head_sha = self._resolve_commit(repo, head, "head") if head else None
         common = [
             "diff", "--name-status", "--no-ext-diff", "--no-textconv", "--find-renames",
             "-r", "-z",
         ]
-        refs = [base, head] if head else [base]
-        out = self._git(repo, *common, *refs).decode("utf-8", errors="replace")
+        # Only resolved SHAs are forwarded, and they still sit behind --end-of-options so the
+        # revision positions can never be parsed as options.
+        refs = [base_sha, head_sha] if head_sha else [base_sha]
+        out = self._git(repo, *common, "--end-of-options", *refs).decode(
+            "utf-8", errors="replace"
+        )
         tokens = [t for t in out.split("\x00") if t]
         changes: list[dict] = []
         i = 0
@@ -213,13 +267,25 @@ class GitCandidateReader:
         )
 
     def _read_plain_dir(self, repo: Path, base: str | None, head: str | None):
-        """Non-git scope: honest read-only walk; gitignore semantics are NOT applied."""
+        """Non-git scope: honest read-only walk; gitignore semantics are NOT applied.
+
+        The `max_files` cap is enforced DURING the walk: once it is reached the walk stops
+        descending and no further file bytes are read. Checking the cap only after a full walk
+        lets an unbounded tree be hashed before the limit is noticed.
+        """
         entries: list[dict] = []
         overshoot = False
-        for root, _dirs, names in os.walk(repo):
+        capped = False
+        for root, dirs, names in os.walk(repo):
+            if capped:
+                break  # the cap is a walk-time bound: stop descending, read nothing further
             if ".git" in root.split(os.sep):
                 continue
             for name in names:
+                if len(entries) >= self.max_files:
+                    capped = True
+                    dirs.clear()
+                    break
                 rel = os.path.relpath(os.path.join(root, name), repo)
                 path = repo / rel
                 if os.path.islink(path):
@@ -241,7 +307,7 @@ class GitCandidateReader:
                      "sha256": sha256_hex(path.read_bytes()), "mode": None, "note": ""}
                 )
         entries.sort(key=lambda e: e["path"])
-        overshoot = overshoot or len(entries) > self.max_files
+        overshoot = overshoot or capped
         note = "plain directory (gitignore semantics not applied: no repo)"
         if any(e["kind"] == "symlink" for e in entries):
             note += "; symlink recorded (target bytes not dereferenced)"

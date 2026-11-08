@@ -53,8 +53,13 @@ The engine never returns an unconditional `SAFE`, `SECURE` or `READY_TO_MERGE`. 
 - Candidate code execution is a separate, explicitly approved operation.
 - Public verification does not promote unauthenticated observations into proof.
 - Owner authority is external to the model and the candidate.
+- Model-supplied git revisions (`base`/`head`) are refused when they look like options (a leading `-`), resolved to a commit SHA behind `--end-of-options`, and only the SHA is forwarded to git. A revision can never be reinterpreted as a git flag such as `--output=<path>`.
 - Reports are private by default and can be rendered without external assets.
 - Missing evidence stays visible in the output.
+
+### Owner trust root in gateway use
+
+Owner approval (`--owner-keys`) is verified against a path **the caller supplies**, so owner authority is only as strong as control of that path and of access to `/assure`. In a gateway or multi-user deployment, treat the owner-keys path as a privilege boundary: pin it in trusted configuration, keep it outside any directory a model or chat participant can write, and do not let a request choose its own trust root.
 
 ## What you can do today
 

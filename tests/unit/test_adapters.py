@@ -38,7 +38,12 @@ def test_tool_names_and_schemas_registered():
                 "assure_report", "assure_run"}
     assert expected <= set(ctx.tools)
     for name in expected:
-        assert "type" in ctx.tools[name]["schema"]
+        schema = ctx.tools[name]["schema"]
+        # Hermes tool objects are {"name", "description", "parameters"}; a bare JSON Schema here
+        # reaches the model with an empty parameters object (see test_adapter_host_contract.py).
+        assert set(schema) == {"name", "description", "parameters"}, (name, sorted(schema))
+        assert schema["name"] == name
+        assert schema["parameters"]["type"] == "object"
         assert ctx.tools[name]["toolset"] == "code-assurance"
     assert "assure" in ctx.commands
     assert report["registered_tools"] >= 6
