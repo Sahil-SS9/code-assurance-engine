@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -294,7 +295,16 @@ class GitCandidateReader:
                          "mode": None, "note": f"symlink -> {os.readlink(path)}"}
                     )
                     continue
-                size = path.stat().st_size
+                st = path.lstat()
+                if not stat.S_ISREG(st.st_mode):
+                    # FIFO, socket or device node: never open it (a FIFO blocks read_bytes()
+                    # forever, a device can stream without end). Recorded, not read.
+                    entries.append(
+                        {"path": rel, "kind": "special", "size": None, "sha256": None,
+                         "mode": None, "note": "not a regular file (not read)"}
+                    )
+                    continue
+                size = st.st_size
                 if size > self.max_file_bytes:
                     entries.append(
                         {"path": rel, "kind": "file", "size": size, "sha256": None,
@@ -311,6 +321,8 @@ class GitCandidateReader:
         note = "plain directory (gitignore semantics not applied: no repo)"
         if any(e["kind"] == "symlink" for e in entries):
             note += "; symlink recorded (target bytes not dereferenced)"
+        if any(e["kind"] == "special" for e in entries):
+            note += "; non-regular file recorded (not read)"
         records = sorted(
             (e["path"], e["kind"], e["sha256"]) for e in entries if e["sha256"] is not None
         )

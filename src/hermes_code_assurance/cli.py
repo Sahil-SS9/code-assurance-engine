@@ -3,7 +3,40 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
+
+
+class UsageError(ValueError):
+    """Bad `assure` usage: missing/unknown flag, invalid choice or unknown subcommand.
+
+    Raised instead of argparse's SystemExit so an in-process surface (the `/assure` slash
+    command) can turn it into an error string rather than ending the host turn.
+    """
+
+
+class _HelpRequested(Exception):
+    def __init__(self, text: str):
+        super().__init__(text)
+        self.text = text
+
+
+class _ReturningParser(argparse.ArgumentParser):
+    """ArgumentParser that never exits the process.
+
+    `error()` raises UsageError carrying the usage line; `exit()` (reached by `--help`, which
+    prints first) raises _HelpRequested. Subparsers inherit this class through argparse's
+    default `parser_class`, so the whole tree behaves the same way.
+    """
+
+    def error(self, message):
+        raise UsageError(f"{self.format_usage().rstrip()}\n{self.prog}: error: {message}")
+
+    def exit(self, status=0, message=None):
+        if status:
+            raise UsageError((message or "").strip() or f"{self.prog}: exit {status}")
+        raise _HelpRequested(message or "")
 
 
 def register_subparsers(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
@@ -59,7 +92,8 @@ def register_subparsers(parser: argparse.ArgumentParser) -> argparse.ArgumentPar
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    """Standalone `assure` tree. Usage errors raise UsageError; `--help` never exits."""
+    parser = _ReturningParser(
         prog="assure", description="Code Assurance Engine (read-only default; execution gated)"
     )
     return register_subparsers(parser)
@@ -131,7 +165,18 @@ def dispatch(args: argparse.Namespace, *, state_dir=None) -> str:
 
 
 def run(argv: list[str] | None, *, state_dir=None) -> str:
-    """Parse *argv* against the standalone tree, then hand off to `dispatch`."""
+    """Parse *argv* against the standalone tree, then hand off to `dispatch`.
+
+    Usage errors raise UsageError (a ValueError); `--help` returns the help text.
+
+    argparse's own output (help, usage) is captured rather than written to the host's
+    terminal, and nothing here raises SystemExit.
+    """
     parser = build_parser()
-    args = parser.parse_args(argv)
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            args = parser.parse_args(argv)
+    except _HelpRequested:
+        return buf.getvalue().rstrip()
     return dispatch(args, state_dir=state_dir)

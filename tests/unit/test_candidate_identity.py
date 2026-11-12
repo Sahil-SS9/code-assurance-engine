@@ -97,6 +97,36 @@ def test_partial_inventory_when_capped(tmp_path):
     assert inv.limits["max_files"] == 5
 
 
+def test_plain_dir_fifo_is_recorded_not_read(tmp_path):
+    """A FIFO in a non-git folder must not block the walk (review on #151026, 0a502a38).
+
+    Witnessed RED at 0a502a38: read_bytes() on the FIFO blocked forever (run under a timeout).
+    """
+    import threading
+
+    import pytest
+
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("no FIFOs on this platform")
+    (tmp_path / "a.txt").write_text("x\n")
+    os.mkfifo(tmp_path / "pipe")
+    result: dict = {}
+
+    def walk():
+        result["inv"] = candidate.GitCandidateReader().read(tmp_path, base=None, head=None)
+
+    worker = threading.Thread(target=walk, daemon=True)
+    worker.start()
+    worker.join(timeout=10)
+    assert not worker.is_alive(), "plain-directory walk blocked on a FIFO"
+    inv = result["inv"]
+    by_path = {e["path"]: e for e in inv.entries}
+    assert by_path["pipe"]["kind"] == "special"
+    assert by_path["pipe"]["sha256"] is None
+    assert by_path["a.txt"]["kind"] == "file"
+    assert "non-regular file" in inv.policy_notes
+
+
 def test_toolchain_reports_observed_git_and_unknown_env(tmp_path):
     inv = candidate.GitCandidateReader().read(tmp_path, base=None, head=None)
     assert inv.toolchain["git"].startswith("git ")

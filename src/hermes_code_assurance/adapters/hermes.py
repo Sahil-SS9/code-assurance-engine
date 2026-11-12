@@ -229,6 +229,9 @@ def _slash_handler():
             return cli.run(subcommand, state_dir=str(_data_dir()))
         except Exception as exc:  # noqa: BLE001 — surfaces never raise into the host turn
             return f"assure command error: {exc}"
+        except SystemExit as exc:  # belt and braces: cli.run's parser never exits, but a
+            # SystemExit from anywhere below must still not end the host turn
+            return f"assure command error: exited with status {exc.code}"
     return handle
 
 
