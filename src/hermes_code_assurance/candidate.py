@@ -3,8 +3,9 @@
 The reader never executes repository code: external diffs, textconv filters and fs monitors are
 disabled per invocation, host/overlay git config is scrubbed via env, git is invoked as an argv
 list (never a shell string), and only read-only plumbing commands are used (hooks cannot fire).
-A repository whose own config defines a filter driver is refused before `git status` runs, and
-status never descends into submodule work trees. Git children start from a short env allowlist,
+A repository whose own config defines a filter driver is refused before any git call that reads
+the work tree, and neither `git status` nor the work-tree `git diff` descends into submodule work
+trees. Git children start from a short env allowlist,
 never the inherited Hermes environment. Ignored files and policy inputs (symlink/LFS) are
 recorded as data, never executed.
 """
