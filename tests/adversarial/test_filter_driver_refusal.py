@@ -63,7 +63,11 @@ def test_process_filter_is_refused(tmp_path):
     assert not marker.exists()
 
 
-def test_submodule_filter_driver_never_runs(tmp_path):
+@pytest.mark.parametrize("with_base", [False, True], ids=["status", "base-only-diff"])
+def test_submodule_filter_driver_never_runs(tmp_path, with_base):
+    """`base` without `head` diffs the commit against the WORK TREE, which (like status) would
+    descend into the submodule and run its own filter driver. Independent review of 9c738350
+    reproduced that path; both work-tree git calls now pass `--ignore-submodules=dirty`."""
     (tmp_path / "subsrc").mkdir()
     (tmp_path / "super").mkdir()
     sub_src = committed_project(tmp_path / "subsrc")
@@ -73,7 +77,7 @@ def test_submodule_filter_driver_never_runs(tmp_path):
     sub = repo / "dep"
     marker = tmp_path / "submodule-filter-ran"
     _arm_filter(sub, marker)
-    inv = GitCandidateReader().read(repo, base=None, head=None)
+    inv = GitCandidateReader().read(repo, base="HEAD" if with_base else None, head=None)
     assert inv.entries
     assert not marker.exists()
 

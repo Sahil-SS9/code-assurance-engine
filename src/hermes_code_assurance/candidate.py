@@ -233,6 +233,10 @@ class GitCandidateReader:
         common = [
             "diff", "--name-status", "--no-ext-diff", "--no-textconv", "--find-renames",
             "-r", "-z",
+            # With `base` alone this diffs against the WORK TREE, which (like status) would run
+            # inside submodule work trees and their own filter drivers. The flag overrides any
+            # repo-local `submodule.<name>.ignore` / `diff.ignoreSubmodules` setting.
+            "--ignore-submodules=dirty",
         ]
         # Only resolved SHAs are forwarded, and they still sit behind --end-of-options so the
         # revision positions can never be parsed as options.

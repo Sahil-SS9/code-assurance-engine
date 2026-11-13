@@ -55,7 +55,7 @@ The engine never returns an unconditional `SAFE`, `SECURE` or `READY_TO_MERGE`. 
 - Owner authority is external to the model and the candidate.
 - Model-supplied git revisions (`base`/`head`) are refused when they look like options (a leading `-`), resolved to a commit SHA behind `--end-of-options`, and only the SHA is forwarded to git. A revision can never be reinterpreted as a git flag such as `--output=<path>`.
 - git runs with a short environment allowlist (`PATH`, `HOME`, `LANG`, `TMPDIR`; `SYSTEMROOT`, `TEMP`, `TMP` on Windows) plus fixed overrides that switch off host and global git config. Provider API keys and anything else in the Hermes process never reach a git child.
-- A repository whose own git config (including any `include.path` file) defines a `filter.*` driver is refused before `git status` runs, because status would execute that driver. Status also never runs inside submodule work trees, so changes inside a submodule are not listed (a moved submodule commit still is).
+- A repository whose own git config (including any `include.path` file) defines a `filter.*` driver is refused before `git status` runs, because status would execute that driver. `git status` and the work-tree `git diff` never run inside submodule work trees, so changes inside a submodule are not listed (a moved submodule commit still is).
 - From `/assure` and `hermes assure`, `--state-dir` must sit inside the plugin's own data directory, the same rule the tools apply to `state_dir`. Anything else is refused before a file is written.
 - Reports are private by default and can be rendered without external assets.
 - Missing evidence stays visible in the output.

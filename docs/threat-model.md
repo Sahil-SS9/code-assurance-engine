@@ -36,7 +36,8 @@
   TMPDIR; SYSTEMROOT/TEMP/TMP on Windows) plus GIT_CONFIG_* / GIT_TERMINAL_PROMPT / LC_ALL
   overrides; the inherited Hermes environment (provider keys) never reaches git.
 - Repo-configured filter drivers: refused before `git status` (effective config incl. includes);
-  status uses `--ignore-submodules=dirty` so submodule-local config never runs.
+  status and the work-tree diff use `--ignore-submodules=dirty` so submodule-local config
+  never runs.
 - Host surfaces (`/assure`, `hermes assure`): an explicit `--state-dir` is confined to the
   permitted roots exactly like the tools' `state_dir`; foreign paths refuse with no write.
 
