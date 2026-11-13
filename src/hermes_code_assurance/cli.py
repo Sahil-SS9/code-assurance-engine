@@ -99,17 +99,22 @@ def build_parser() -> argparse.ArgumentParser:
     return register_subparsers(parser)
 
 
-def dispatch(args: argparse.Namespace, *, state_dir=None) -> str:
+def dispatch(args: argparse.Namespace, *, state_dir=None, state_resolver=None) -> str:
     """Shared service call path for an already-parsed namespace.
 
-    `state_dir` is the host adapter's trusted plugin data dir; an explicit `--state-dir` on the
-    parsed arguments wins. Both the `assure` CLI and `hermes assure` go through here, so there is
-    exactly one execution path behind every host surface.
+    Host surfaces pass `state_resolver`: it receives the explicit `--state-dir` (or None) and
+    returns the confined state root, refusing (raising) before anything is written. Without a
+    resolver (the standalone CLI, run by the local user in their own shell) `state_dir` is the
+    default and an explicit `--state-dir` wins. Both the `assure` CLI and `hermes assure` go
+    through here, so there is exactly one execution path behind every host surface.
     """
     from hermes_code_assurance import service
 
     explicit = getattr(args, "state_dir", None)
-    resolved = state_dir if explicit is None else explicit
+    if state_resolver is not None:
+        resolved = state_resolver(explicit)
+    else:
+        resolved = state_dir if explicit is None else explicit
     subcommand = args.subcommand
     if subcommand == "inspect":
         return json.dumps(
@@ -164,7 +169,7 @@ def dispatch(args: argparse.Namespace, *, state_dir=None) -> str:
     raise ValueError(f"unknown subcommand {subcommand}")
 
 
-def run(argv: list[str] | None, *, state_dir=None) -> str:
+def run(argv: list[str] | None, *, state_dir=None, state_resolver=None) -> str:
     """Parse *argv* against the standalone tree, then hand off to `dispatch`.
 
     Usage errors raise UsageError (a ValueError); `--help` returns the help text.
@@ -179,4 +184,4 @@ def run(argv: list[str] | None, *, state_dir=None) -> str:
             args = parser.parse_args(argv)
     except _HelpRequested:
         return buf.getvalue().rstrip()
-    return dispatch(args, state_dir=state_dir)
+    return dispatch(args, state_dir=state_dir, state_resolver=state_resolver)

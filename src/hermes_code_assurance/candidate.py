@@ -3,7 +3,10 @@
 The reader never executes repository code: external diffs, textconv filters and fs monitors are
 disabled per invocation, host/overlay git config is scrubbed via env, git is invoked as an argv
 list (never a shell string), and only read-only plumbing commands are used (hooks cannot fire).
-Ignored files and policy inputs (symlink/LFS) are recorded as data, never executed.
+A repository whose own config defines a filter driver is refused before `git status` runs, and
+status never descends into submodule work trees. Git children start from a short env allowlist,
+never the inherited Hermes environment. Ignored files and policy inputs (symlink/LFS) are
+recorded as data, never executed.
 """
 
 from __future__ import annotations
@@ -36,9 +39,32 @@ class RefRefused(RuntimeError):
     """
 
 
+class UnsafeRepoConfig(RuntimeError):
+    """The repository's own git config would make a read-only git call run a configured command.
+
+    `git status` pipes tracked files through any `filter.<name>.clean`/`.process` driver that
+    `.gitattributes` selects. A driver defined in the repo's config (local, worktree, or any file
+    they `include`) is a command the inspect would execute, so the inspect refuses instead.
+    """
+
+
+# The only inherited names a git child may see. Everything else in the Hermes process (provider
+# API keys, tokens, LD_*, inherited GIT_*) stays out of git's environment.
+_GIT_ENV_PASSTHROUGH = ("PATH", "HOME", "LANG", "TMPDIR")
+_GIT_ENV_PASSTHROUGH_WINDOWS = ("SYSTEMROOT", "TEMP", "TMP")
+
+
 def scrubbed_git_env() -> dict[str, str]:
-    """Env that strips every source of repo-config-driven code execution for our git calls."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    """Allowlisted env for our git calls: a few inherited names plus fixed overrides.
+
+    Built up from nothing, never filtered down from `os.environ`, so a secret in the host process
+    cannot reach git. The overrides switch off host/global config (and with it every
+    config-driven command source outside the repository) and the credential prompt.
+    """
+    names = _GIT_ENV_PASSTHROUGH
+    if sys.platform == "win32":
+        names = names + _GIT_ENV_PASSTHROUGH_WINDOWS
+    env = {name: os.environ[name] for name in names if name in os.environ}
     env.update(
         {
             "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -106,10 +132,48 @@ class GitCandidateReader:
             raise RuntimeError(f"git {' '.join(args[:3])} failed: {proc.stderr.decode()[:200]}")
         return proc.stdout
 
+    def _refuse_filter_drivers(self, repo: Path) -> None:
+        """Refuse when the repo's effective config defines any `filter.*` key.
+
+        No scope flag on purpose: `--local` skips `include.path`/`includeIf` files, which can
+        define a driver just as well. Host and global config are already `/dev/null` via the env,
+        so what this reads is the repository's own config and everything it includes. Exit 1 is
+        git's "no match"; anything else (unreadable config, git error) refuses too.
+        """
+        proc = subprocess.run(
+            ["git", *_INVOKE_FENCES, "config", "--null", "--get-regexp", r"^filter\."],
+            check=False,
+            cwd=str(repo),
+            shell=False,  # type: ignore[arg-type]
+            capture_output=True,
+            timeout=GIT_TIMEOUT_SECONDS,
+            env=scrubbed_git_env(),
+        )
+        if proc.returncode == 1 and not proc.stdout:
+            return
+        if proc.returncode == 0:
+            keys = sorted(
+                {rec.split("\n", 1)[0] for rec in proc.stdout.decode(errors="replace").split("\x00")
+                 if rec}
+            )
+            raise UnsafeRepoConfig(
+                f"repository config defines git filter driver(s) {keys[:10]}: `git status` would "
+                "run them on tracked files, so the read-only inspect refuses"
+            )
+        raise UnsafeRepoConfig(
+            "could not confirm the repository config defines no git filter driver "
+            f"(git config exit {proc.returncode}: {proc.stderr.decode(errors='replace')[:160]}); "
+            "refusing"
+        )
+
     def _git_status_porcelain(self, repo: Path) -> list[tuple[str, str, str]]:
         """(status, path, old_path|'') triples from porcelain v1 with untracked+ignored."""
         out = self._git(
-            repo, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored"
+            repo, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored",
+            # Never run status inside a submodule work tree: its own config (and any filter
+            # driver it defines) is invisible to the superproject check. A moved gitlink still
+            # shows; dirt inside the submodule does not.
+            "--ignore-submodules=dirty",
         ).decode("utf-8", errors="replace")
         rows: list[tuple[str, str, str]] = []
         tokens = out.split("\x00")
@@ -208,6 +272,7 @@ class GitCandidateReader:
         if not (repo / ".git").exists():
             return self._read_plain_dir(repo, base, head)
 
+        self._refuse_filter_drivers(repo)  # before any git call that reads the work tree
         committed = self._committed_changes(repo, base, head) if base else []
         status_rows = self._git_status_porcelain(repo)
         dirty = [{"status": s, "path": p} for s, p, _ in status_rows if s[0] not in "?!"]

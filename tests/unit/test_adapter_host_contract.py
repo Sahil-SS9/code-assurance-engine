@@ -175,7 +175,8 @@ def test_cli_handler_dispatches_through_cli_run(tmp_path):
     given = subparsers.add_parser("assure")
     _cli_setup(given)
     c = FakeCtx()
-    register_plugin(c)
+    trusted_root = tmp_path / "trusted-root"
+    register_plugin(c, state_dir=trusted_root)
     handler_fn = c.cli_commands["assure"]["handler_fn"]
 
     repo = tmp_path / "repo"
@@ -184,8 +185,10 @@ def test_cli_handler_dispatches_through_cli_run(tmp_path):
     (repo / "a.py").write_text("x = 1\n")
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True, capture_output=True)
 
-    state = tmp_path / "state"
-    state.mkdir()
+    # An explicit --state-dir must sit inside a permitted root (review of 34d76729 on #151026);
+    # a foreign one is refused, see tests/unit/test_state_dir_confinement.py.
+    state = trusted_root / "state"
+    state.mkdir(parents=True)
     args = host_parser.parse_args(
         ["assure", "inspect", "--repo", str(repo), "--state-dir", str(state)]
     )
@@ -200,7 +203,8 @@ def test_cli_handler_reports_refusal_as_error_code(tmp_path):
     given = subparsers.add_parser("assure")
     _cli_setup(given)
     c = FakeCtx()
-    register_plugin(c)
+    trusted_root = tmp_path / "trusted-root"
+    register_plugin(c, state_dir=trusted_root)
     handler_fn = c.cli_commands["assure"]["handler_fn"]
 
     repo = tmp_path / "repo"
@@ -209,8 +213,10 @@ def test_cli_handler_reports_refusal_as_error_code(tmp_path):
     (repo / "a.py").write_text("x = 1\n")
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True, capture_output=True)
 
-    state = tmp_path / "state"
-    state.mkdir()
+    # An explicit --state-dir must sit inside a permitted root (review of 34d76729 on #151026);
+    # a foreign one is refused, see tests/unit/test_state_dir_confinement.py.
+    state = trusted_root / "state"
+    state.mkdir(parents=True)
     args = host_parser.parse_args(
         ["assure", "inspect", "--repo", str(repo), "--base=--output=/tmp/nope",
          "--state-dir", str(state)]

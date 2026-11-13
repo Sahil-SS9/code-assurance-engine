@@ -32,6 +32,13 @@
 - Known limitation: clean output means "no known shape matched", never "nothing sensitive
   captured". A secret inside a trusted id-shaped field is not caught by patterns.
 - No network egress (model lane default-OFF; runner env allowlist scrubbed via GIT_CONFIG_*).
+- git children (candidate reader) get an allowlisted env built from nothing (PATH, HOME, LANG,
+  TMPDIR; SYSTEMROOT/TEMP/TMP on Windows) plus GIT_CONFIG_* / GIT_TERMINAL_PROMPT / LC_ALL
+  overrides; the inherited Hermes environment (provider keys) never reaches git.
+- Repo-configured filter drivers: refused before `git status` (effective config incl. includes);
+  status uses `--ignore-submodules=dirty` so submodule-local config never runs.
+- Host surfaces (`/assure`, `hermes assure`): an explicit `--state-dir` is confined to the
+  permitted roots exactly like the tools' `state_dir`; foreign paths refuse with no write.
 
 ## Scope words
 - Assessment statuses: ASSESSED_WITHIN_DECLARED_SCOPE / FINDINGS_PRESENT / INCOMPLETE /

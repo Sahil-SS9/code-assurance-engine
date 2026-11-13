@@ -12,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from hermes_code_assurance.adapters_scope import SecurityRefusal, StateRootUnavailable
-from hermes_code_assurance.candidate import RefRefused
+from hermes_code_assurance.candidate import RefRefused, UnsafeRepoConfig
 
 _TOOLSET = "code-assurance"
 _PLUGIN_DIR_NAME = "code-assurance-engine"
@@ -76,8 +76,12 @@ def _resolve_state_dir(args_state_dir=None) -> Path:
     )
 
 
-def _data_dir() -> Path:  # kept name for backwards-compat within the adapter
-    return _resolve_state_dir()
+def _confined_state_dir(explicit) -> str:
+    """State root for `/assure` and `hermes assure`: an explicit `--state-dir` goes through the
+    same `_resolve_state_dir()` confinement as the tools' `state_dir` argument, so a chat user
+    cannot point the assessment database outside the permitted roots. Refuses before any write.
+    """
+    return str(_resolve_state_dir(explicit))
 
 
 def _tool_schemas():
@@ -101,7 +105,7 @@ def _tool_schemas():
             root = state_root(args)
             try:
                 return _json(fn(root, args))
-            except (SecurityRefusal, StateRootUnavailable, RefRefused) as exc:
+            except (SecurityRefusal, StateRootUnavailable, RefRefused, UnsafeRepoConfig) as exc:
                 return _json({"refused": True, "error": f"{type(exc).__name__}: {exc}"})
         return call
 
@@ -226,7 +230,7 @@ def _slash_handler():
                 return "hermes assure — read-only by default; execution stays gated by design."
             from hermes_code_assurance import cli
 
-            return cli.run(subcommand, state_dir=str(_data_dir()))
+            return cli.run(subcommand, state_resolver=_confined_state_dir)
         except Exception as exc:  # noqa: BLE001 — surfaces never raise into the host turn
             return f"assure command error: {exc}"
         except SystemExit as exc:  # belt and braces: cli.run's parser never exits, but a
@@ -252,15 +256,12 @@ def _cli_handler(args) -> int:
 
     Returns a process exit code: 0 on success, 1 on any refusal or failure, so a shell can gate
     on it. The state root is the trusted plugin data dir unless the subcommand carried an
-    explicit `--state-dir`.
+    explicit `--state-dir`, which must sit inside a permitted root (same confinement as the tools).
     """
     from hermes_code_assurance import cli as cli_mod
 
     try:
-        root = getattr(args, "state_dir", None)
-        if root is None:
-            root = _data_dir()
-        print(cli_mod.dispatch(args, state_dir=str(root)))
+        print(cli_mod.dispatch(args, state_resolver=_confined_state_dir))
         return 0
     except Exception as exc:  # noqa: BLE001 — CLI surfaces report, never traceback
         print(f"assure error: {type(exc).__name__}: {exc}")
