@@ -47,9 +47,12 @@ _ALLOWED: set[tuple[str, str]] = {
     ("EXECUTION_UNAVAILABLE", "ASSESSED"),  # finalize after gated attempt (NOT_RUN receipts)
     ("INTERRUPTED", "RUNNING"),
     ("INTERRUPTED", "CANCELLED"),
+    ("INTERRUPTED", "ASSESSED"),  # verify's no-evidence lane: finalize an interrupted attempt
     ("BUDGET_STOPPED", "RUNNING"),
+    ("BUDGET_STOPPED", "ASSESSED"),  # verify accepts it; the graph must too
     ("FAILED", "RUNNING"),
     ("FAILED", "CANCELLED"),
+    ("FAILED", "ASSESSED"),  # verify accepts it; the graph must too
     ("FAILED", "INVALIDATED"),
     ("ASSESSED", "HANDOFF_READY"),
     ("ASSESSED", "INVALIDATED"),
