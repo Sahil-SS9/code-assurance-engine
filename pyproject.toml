@@ -1,6 +1,6 @@
 [project]
 name = "hermes-code-assurance-engine"
-version = "0.1.2"
+version = "0.1.3"
 description = "Change-assurance engine: evaluates an immutable repository candidate against an explicit check contract and returns machine-readable evidence, findings and unverified gaps."
 readme = "README.md"
 requires-python = ">=3.11"
