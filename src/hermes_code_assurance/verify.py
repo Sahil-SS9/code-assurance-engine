@@ -137,15 +137,20 @@ def reverify(
              "short or divergent collection cannot clear")],
         )
 
-    if (receipt.get("observed") or {}).get("exit_code") != 0:
-        return VerifiedOutcome("UNKNOWN", ["nonzero process exit stays a visible gap"])
-
+    # Parsed failures are evidence in their own right: a suite that fails exits nonzero, so the
+    # failure counts must be read BEFORE the exit-code gap, otherwise no failing check can ever be
+    # reported as a finding (only as unknown). The gap still governs any exit the counts do not
+    # explain — no parsed failures, ambiguous collection, or a producer-vs-counted discrepancy.
     failed = (counts.get("failed") or 0) + (counts.get("errors") or 0)
     if failed > _allowed_failures(contract, receipt["check_id"]):
         return VerifiedOutcome(
             "FAILED", [(f"observed failures/errors {failed} > allowed "
-                       f"{_allowed_failures(contract, receipt['check_id'])}")]
+                       f"{_allowed_failures(contract, receipt['check_id'])}; "
+                       f"process exit: {(receipt.get('observed') or {}).get('exit_code')}")]
         )
+
+    if (receipt.get("observed") or {}).get("exit_code") != 0:
+        return VerifiedOutcome("UNKNOWN", ["nonzero process exit stays a visible gap"])
 
     notes = []
     if receipt.get("grant_ref") is None:

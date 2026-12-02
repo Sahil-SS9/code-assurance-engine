@@ -545,8 +545,13 @@ def verify(state_dir, assessment_id: str, caller: str = "cli") -> dict:
         results.append({**result, "check_id": payload.get("check_id"),
                         "provenance": provenance if has_owner_provenance else None})
 
+    # A required check is "missing" only when no receipt determined it. A check that ran and FAILED
+    # has been determined — reporting it as absent evidence made a broken candidate indistinguishable
+    # from an unmeasured one (M2 trial, case1/case2).
+    determined = {r["check_id"] for r in results
+                  if r.get("status") in ("PASSED", "FAILED")}
     missing_required = [cid for cid in (c.check_id for c in contract.required_checks)
-                        if cid not in seen_pass]
+                        if cid not in determined]
     overall = _overall_from(results, missing_required, owner_provenanced,
                             tuple(c.check_id for c in contract.required_checks))
     completion = {
