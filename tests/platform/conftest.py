@@ -34,6 +34,26 @@ SITE_PACKAGES = Path(pytest.__file__).resolve().parent.parent
 JOURNEY_CHECK_ARGV = list(owner_exec.JOURNEY_CHECK_ARGV)
 PYTEST_ARGV = JOURNEY_CHECK_ARGV
 
+def normalise_for_sandbox(root: Path) -> None:
+    """Make a hand-built input tree readable by the unprivileged sandbox user.
+
+    The engine's freeze path writes every copied file `0644` and every directory `0755` regardless of
+    the source modes (`freeze._write_new`), which is what makes a candidate with private permissions
+    assessable at all. A test that hand-copies an entry tree with `shutil.copytree` inherits the
+    caller's modes instead: under a restrictive umask or a default ACL those files land `0600` and
+    the container cannot even read its own entry, so the test silently stops exercising the property
+    it claims. Reproduce the engine contract here rather than trusting the environment.
+    """
+    os.chmod(root, 0o755)
+    for current, dirs, files in os.walk(root):
+        for name in dirs:
+            os.chmod(Path(current) / name, 0o755)
+        for name in files:
+            path = Path(current) / name
+            executable = path.stat().st_mode & 0o111
+            os.chmod(path, 0o755 if executable else 0o644)
+
+
 def build_inputs(tmp_path: Path, candidate_src: Path, *, name: str = "attempt",
                  entry: Path | None = None) -> SandboxInputs:
     attempt = tmp_path / name
@@ -46,7 +66,7 @@ def build_inputs(tmp_path: Path, candidate_src: Path, *, name: str = "attempt",
         entry_tree = freeze.freeze_entry(attempt / "entry")
     else:
         shutil.copytree(entry, attempt / "entry")
-        os.chmod(attempt / "entry", 0o755)
+        normalise_for_sandbox(attempt / "entry")
         entry_tree = freeze.FrozenTree(attempt / "entry", "", 0, 0)
     return SandboxInputs(candidate=candidate.path, oracle=oracle.path, toolchain=toolchain.path,
                          entry=entry_tree.path)
