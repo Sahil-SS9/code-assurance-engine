@@ -74,6 +74,18 @@ Needs Hermes Agent 1.1.0 or newer.
 - Integrate through the public service, CLI and native plugin surfaces.
 - Use the recorded verification harness to validate the evidence chain.
 
+## Disclosure
+
+- Adds 6 `assure_*` tools, `hermes assure` and `/assure`.
+- **Reads** the candidate repository read-only with git (a minimal git environment; option-like refs and
+  repositories that define filter drivers are refused).
+- **Runs** repository code only in `assure_run`, which refuses unless the assessment is APPROVED and its venue
+  gates pass.
+- **Stores** everything in the plugin's data folder, including an explicit `--state-dir`. Reports are local files.
+- **Owner approval** uses the `--owner-keys` file you name, so it is only as strong as your control of that file
+  and of `/assure`.
+- **Sends** nothing to third parties: no stored credentials, telemetry or self-update.
+
 ## Roadmap
 
 - Complete the trusted-host and native-containment execution path.
