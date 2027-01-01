@@ -269,10 +269,11 @@ def test_output_floods_are_capped_on_the_host_and_stop_the_container(backend, at
     (flood_entry / "probe.py").write_text("")
     policy = SandboxPolicy(image=PINNED_IMAGE, timeout_seconds=15, output_limit_bytes=4096)
     inputs = build_inputs(tmp_path, FIXTURES / "candidate_pass", entry=flood_entry)
+    attestation = attest_for(policy)  # a container run of its own, so not part of what is timed
     started = time.monotonic()
     observation = backend.run_check(
         policy=policy, inputs=inputs, check_argv=["true"], attempt_id=_attempt(),
-        attestation=attest_for(policy))
+        attestation=attestation)
     assert observation.truncated and len(observation.output) <= 4096
     assert observation.cleanup_verified and time.monotonic() - started < 14
     assert not collector.parse_collect_output(observation.output).authenticated
@@ -436,9 +437,12 @@ def test_cancelling_the_driver_removes_the_container(backend, policy, attestatio
     attempt = _attempt()
     driver = tmp_path / "driver.py"
     driver.write_text(textwrap.dedent("""
-        import json, sys
+        import json, signal, sys
         from pathlib import Path
         from hermes_code_assurance.sandbox import RootlessDockerBackend, SandboxInputs, SandboxPolicy
+        # A suite started as a background job hands down an ignored SIGINT, which Python leaves
+        # ignored: the cancel below would never arrive. Take the usual handler back.
+        signal.signal(signal.SIGINT, signal.default_int_handler)
         cfg = json.loads(sys.argv[1])
         backend = RootlessDockerBackend()
         policy = SandboxPolicy(image=cfg["image"], timeout_seconds=60)
