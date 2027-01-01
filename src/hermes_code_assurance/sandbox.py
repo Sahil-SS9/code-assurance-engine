@@ -61,6 +61,7 @@ _SECRETISH = re.compile(
 )
 JUNIT_PATH = "/tmp/result.xml"
 DEADLINE_GRACE_SECONDS = 5
+LATE_CREATE_SECONDS = 3.0  # how long an interrupted `create` is still cleaned up after
 
 
 class SandboxUnavailable(RuntimeError):
@@ -498,18 +499,26 @@ class RootlessDockerBackend(IsolationBackend):
         if self._docker("container", "inspect", name).returncode == 0:
             raise SandboxUnavailable("a container for this attempt already exists; refusing to "
                                      "reuse it (ambiguous earlier attempt)")
-        created = self._docker(*arguments)
-        container_id = created.stdout.decode(errors="replace").strip()
-        if created.returncode or not re.fullmatch(r"[0-9a-f]{64}", container_id):
+        container_id, refused = "", False
+        try:
+            created = self._docker(*arguments)
+            container_id = created.stdout.decode(errors="replace").strip()
+            refused = bool(created.returncode) or not re.fullmatch(r"[0-9a-f]{64}", container_id)
+            if not refused:
+                started = time.monotonic()
+                collected = self._collect(container_id, policy)
+                state = self._final_state(container_id)
+        except BaseException:
+            # Interrupted or failed part way. Until `create` answers, the daemon may still be
+            # making the container, so it is then removed by name for a moment, not looked for once.
+            if container_id:
+                self._remove(container_id)
+            else:
+                self._remove_late(name)
+            raise
+        if refused:
             raise SandboxUnavailable("container create failed: "
                                      + created.stderr.decode(errors="replace")[:300])
-        started = time.monotonic()
-        try:
-            collected = self._collect(container_id, policy)
-            state = self._final_state(container_id)
-        except BaseException:
-            self._remove(container_id)
-            raise
         verified = self._remove(container_id)
         output, timed_out, truncated = collected
         problems = []
@@ -589,6 +598,15 @@ class RootlessDockerBackend(IsolationBackend):
                     return state
             time.sleep(0.1)
         return state
+
+    def _remove_late(self, name: str) -> None:
+        """Remove by name, repeating while a `create` the daemon already accepted may still finish."""
+        deadline = time.monotonic() + LATE_CREATE_SECONDS
+        while True:
+            self._remove(name)
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(0.25)
 
     def _remove(self, container_id: str) -> bool:
         """Force-remove (kills every descendant with the container) and read the removal back."""
