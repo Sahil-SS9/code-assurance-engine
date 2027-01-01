@@ -43,9 +43,8 @@ def register_subparsers(parser: argparse.ArgumentParser) -> argparse.ArgumentPar
     """Add the `assure` subcommand tree to *parser* and return it.
 
     Both entry points use this: `build_parser()` for the standalone/`/assure` surface, and the
-    Hermes host adapter's `_cli_setup(subparser)` for `hermes assure ...`. Sharing the tree is
-    what keeps the two surfaces from drifting; the adapter must configure the parser it is
-    given rather than build a private one.
+    Hermes host adapter, which declares `hermes assure ...` from this tree. Sharing the tree is
+    what keeps the two surfaces from drifting.
     """
     subs = parser.add_subparsers(dest="subcommand", required=True)
 

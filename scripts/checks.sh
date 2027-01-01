@@ -4,6 +4,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# The plugin declares itself with the Hermes Python plugin SDK: the adapter tests import it from
+# HERMES_SRC, a hermes-agent checkout (v1.1.0 or newer).
+if [ ! -d "${HERMES_SRC:-}/hermes_sdk" ]; then
+  echo "BLOCKED: set HERMES_SRC to a hermes-agent checkout (v1.1.0 or newer) for hermes_sdk" >&2
+  exit 3
+fi
+
 echo "== ruff =="
 uv run ruff check .
 

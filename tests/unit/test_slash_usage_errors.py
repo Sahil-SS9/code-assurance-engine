@@ -12,16 +12,13 @@ from __future__ import annotations
 import pytest
 
 from hermes_code_assurance import cli
-from hermes_code_assurance.adapters.hermes import register_plugin
 
-from .test_adapters import FakeCtx
+from ..surfaces import Surfaces
 
 
 @pytest.fixture
 def slash(tmp_path):
-    ctx = FakeCtx()
-    register_plugin(ctx, state_dir=tmp_path)
-    return ctx.commands["assure"]["handler"]
+    return Surfaces(tmp_path).commands["assure"]["handler"]
 
 
 @pytest.mark.parametrize(

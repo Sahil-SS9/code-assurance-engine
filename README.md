@@ -66,6 +66,8 @@ Owner approval (`--owner-keys`) is verified against a path **the caller supplies
 
 ## What you can do today
 
+Needs Hermes Agent 1.1.0 or newer.
+
 - Inspect a repository candidate and produce a proposed check contract.
 - Run the read-only assessment and status workflow.
 - Reverify evidence and generate a private report.

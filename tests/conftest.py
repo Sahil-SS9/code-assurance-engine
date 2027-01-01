@@ -1,11 +1,35 @@
-"""Shared fixtures: disposable git fixture repos and a git runner used by tests."""
+"""Shared fixtures: disposable git fixture repos and a git runner used by tests.
+
+The plugin declares itself with the Hermes Python plugin SDK: set ``HERMES_SRC`` to a hermes-agent checkout (v1.1.0 or
+newer) for the adapter tests. The domain tests need no Hermes, so pytest collects the repo root as a plain directory:
+it holds the Hermes entry point ``__init__.py``, which is not a test package.
+"""
 
 from __future__ import annotations
 
 import os
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
+
+if os.environ.get("HERMES_SRC"):
+    sys.path.insert(0, os.environ["HERMES_SRC"])
+
+_ROOT = Path(__file__).resolve().parents[1]
+
+
+class _PlainRepoRoot:
+    def pytest_collect_directory(self, path, parent):
+        if path == _ROOT:
+            return pytest.Dir.from_parent(parent, path=path)
+        return None
+
+
+def pytest_configure(config):
+    # Registered as a plugin: pytest asks the parent folder's hooks, not this file's, how to collect a folder.
+    config.pluginmanager.register(_PlainRepoRoot(), "plain-repo-root")
 
 
 def git(repo_path, *args):
