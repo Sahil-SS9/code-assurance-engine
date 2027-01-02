@@ -10,34 +10,25 @@ Witnessed RED at 34d76729: the foreign `--state-dir` received `assessments.db` f
 
 from __future__ import annotations
 
-import argparse
 import json
 
 import pytest
 
 from hermes_code_assurance import cli
-from hermes_code_assurance.adapters.hermes import _cli_handler, register_plugin
 
 from ..helpers_git import committed_project
-from .test_adapters import FakeCtx
+from ..surfaces import Surfaces
 
 
 @pytest.fixture
 def trusted(tmp_path):
     root = tmp_path / "trusted-root"
-    ctx = FakeCtx()
-    register_plugin(ctx, state_dir=root)
-    return root, ctx.commands["assure"]["handler"]
-
-
-def _host_args(*argv):
-    parser = argparse.ArgumentParser(prog="hermes assure")
-    cli.register_subparsers(parser)
-    return parser.parse_args(list(argv))
+    ctx = Surfaces(root)
+    return root, ctx.commands["assure"]["handler"], ctx.cli
 
 
 def test_slash_refuses_foreign_state_dir_without_write(tmp_path, trusted):
-    _, slash = trusted
+    _, slash, _ = trusted
     repo = committed_project(tmp_path)
     foreign = tmp_path / "attacker-chosen"
     out = slash(f"inspect --repo {repo} --state-dir {foreign}")
@@ -46,7 +37,7 @@ def test_slash_refuses_foreign_state_dir_without_write(tmp_path, trusted):
 
 
 def test_slash_refuses_traversal_out_of_root(tmp_path, trusted):
-    root, slash = trusted
+    root, slash, _ = trusted
     repo = committed_project(tmp_path)
     escape = root / ".." / "escaped"
     out = slash(f"inspect --repo {repo} --state-dir {escape}")
@@ -55,7 +46,7 @@ def test_slash_refuses_traversal_out_of_root(tmp_path, trusted):
 
 
 def test_slash_accepts_state_dir_inside_trusted_root(tmp_path, trusted):
-    root, slash = trusted
+    root, slash, _ = trusted
     repo = committed_project(tmp_path)
     inside = root / "team-a"
     out = slash(f"inspect --repo {repo} --state-dir {inside}")
@@ -64,29 +55,29 @@ def test_slash_accepts_state_dir_inside_trusted_root(tmp_path, trusted):
 
 
 def test_slash_default_still_uses_trusted_root(tmp_path, trusted):
-    root, slash = trusted
+    root, slash, _ = trusted
     repo = committed_project(tmp_path)
     out = slash(f"inspect --repo {repo}")
     assert json.loads(out)["assessment_id"]
     assert (root / "assessments.db").exists()
 
 
-def test_host_cli_refuses_foreign_state_dir_without_write(tmp_path, trusted, capsys):
+def test_host_cli_refuses_foreign_state_dir_without_write(tmp_path, trusted):
+    _, _, run = trusted
     repo = committed_project(tmp_path)
     foreign = tmp_path / "attacker-chosen-cli"
-    code = _cli_handler(_host_args("inspect", "--repo", str(repo), "--state-dir", str(foreign)))
-    out = capsys.readouterr().out
-    assert code == 1
-    assert "SecurityRefusal" in out, out
+    result = run("inspect", "--repo", str(repo), "--state-dir", str(foreign))
+    assert result.status == 1
+    assert "SecurityRefusal" in result.text, result.text
     assert not foreign.exists()
 
 
-def test_host_cli_accepts_state_dir_inside_trusted_root(tmp_path, trusted, capsys):
-    root, _ = trusted
+def test_host_cli_accepts_state_dir_inside_trusted_root(tmp_path, trusted):
+    root, _, run = trusted
     repo = committed_project(tmp_path)
     inside = root / "cli-sub"
-    code = _cli_handler(_host_args("inspect", "--repo", str(repo), "--state-dir", str(inside)))
-    assert code == 0, capsys.readouterr().out
+    result = run("inspect", "--repo", str(repo), "--state-dir", str(inside))
+    assert result.status == 0, result.text
     assert (inside / "assessments.db").exists()
 
 

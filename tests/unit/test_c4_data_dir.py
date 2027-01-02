@@ -1,6 +1,6 @@
-"""C4 regression: per-call data-dir scoping. Trusted override controls every handler; SDK
-errors refuse rather than falling back to the bare live home; model-supplied foreign state_dir
-values are refused without a write; registration performs no writes.
+"""C4 regression: per-call data-dir scoping. Trusted override controls every handler; without a
+Hermes profile it refuses rather than falling back to the bare live home; model-supplied foreign
+state_dir values are refused without a write; loading performs no writes.
 
 Witnessed RED: the review reproduced cross-home writes via the bare fallback.
 """
@@ -12,54 +12,24 @@ from pathlib import Path
 
 import pytest
 
+from hermes_code_assurance.adapters import hermes as adapter
+from hermes_code_assurance.adapters_scope import SecurityRefusal, StateRootUnavailable
 
-class RecordingCtx:
-    def __init__(self):
-        self.tools = {}
-
-    def register_tool(self, name, toolset, schema, handler, **kwargs):
-        self.tools[name] = {"schema": schema, "handler": handler, "toolset": toolset}
-
-
-@pytest.fixture
-def stub_hermes_constants(tmp_path, monkeypatch):
-    """Inject the documented public seam (hermes_constants.get_hermes_home → HERMES_HOME)."""
-    pkg = tmp_path / "stub_hermes_pkg" / "hermes_constants"
-    pkg.mkdir(parents=True)
-    (pkg / "__init__.py").write_text(
-        "import os\n"
-        "from pathlib import Path\n"
-        "def get_hermes_home():\n"
-        "    return Path(os.environ['HERMES_HOME'])\n",
-        encoding="utf-8",
-    )
-
-    def install(home: Path):
-        monkeypatch.setenv("HERMES_HOME", str(home))
-        monkeypatch.syspath_prepend(str(pkg.parent))
-        return home
-
-    return install
-
+from ..surfaces import Surfaces
 
 FORBIDDEN_DEFAULT = Path.home() / ".hermes" / "plugin-data" / "code-assurance-engine"
 
 
-def test_sdk_error_refuses_instead_of_live_home(tmp_path, monkeypatch):
-    """No host SDK seam available in this environment (no hermes modules installed) → refuse.
+def test_no_profile_refuses_instead_of_live_home():
+    """Outside a Hermes call there is no data root and no fallback → refuse.
     The pre-existing reviewed stray directory must stay UNTOUCHED (byte-stat compare)."""
-
-    from hermes_code_assurance.adapters.hermes import register_plugin
-    from hermes_code_assurance.adapters_scope import StateRootUnavailable
-
     # Only run the bare-fallback proof when the reviewed stray is absent (cleanup is a separate
     # owner-approved action); otherwise verify the refusal leaves its stat unchanged.
     stray_stat = FORBIDDEN_DEFAULT.stat() if FORBIDDEN_DEFAULT.exists() else None
 
-    ctx = RecordingCtx()
-    register_plugin(ctx)
+    adapter.set_state_override(None)
     with pytest.raises(StateRootUnavailable):
-        ctx.tools["assure_status"]["handler"]({"assessment_id": "none"})
+        adapter._tool_schemas()["assure_status"]["handler"]({"assessment_id": "none"})
     if stray_stat is not None:
         assert FORBIDDEN_DEFAULT.stat() == stray_stat, (
             "refusal path must not touch the pre-existing stray directory"
@@ -68,42 +38,27 @@ def test_sdk_error_refuses_instead_of_live_home(tmp_path, monkeypatch):
         assert not FORBIDDEN_DEFAULT.exists()
 
 
-def test_active_home_resolution_follows_profile_per_call(tmp_path, stub_hermes_constants):
-    from hermes_code_assurance.adapters.hermes import register_plugin
-
-    home_a = stub_hermes_constants(tmp_path / "homeA")
-    ctx = RecordingCtx()
-    register_plugin(ctx)
-    json.loads(ctx.tools["assure_status"]["handler"]({"assessment_id": "x1"}))
-    assert (home_a / "plugin-data" / "code-assurance-engine" / "assessments.db").exists()
-
-    home_b = stub_hermes_constants(tmp_path / "homeB")
-    json.loads(ctx.tools["assure_status"]["handler"]({"assessment_id": "x2"}))
-    assert (home_b / "plugin-data" / "code-assurance-engine" / "assessments.db").exists()
-    assert not (home_a / "plugin-data" / "code-assurance-engine" / "state2-X").exists()
+def test_each_call_uses_the_serving_profiles_data_folder():
+    first, second = Surfaces(), Surfaces()
+    json.loads(first.tools["assure_status"]["handler"]({"assessment_id": "x1"}))
+    assert (first.data_dir / "assessments.db").exists()
+    assert not (second.data_dir / "assessments.db").exists()
+    json.loads(second.tools["assure_status"]["handler"]({"assessment_id": "x2"}))
+    assert (second.data_dir / "assessments.db").exists()
 
 
 def test_foreign_state_dir_from_tool_args_refused_without_write(tmp_path):
-    from hermes_code_assurance.adapters.hermes import register_plugin
-    from hermes_code_assurance.adapters_scope import SecurityRefusal
-
-    ctx = RecordingCtx()
     override = tmp_path / "trusted_root"
-    register_plugin(ctx, state_dir=override)
+    ctx = Surfaces(override)
+    foreign = tmp_path / "attacker-chosen"
     with pytest.raises(SecurityRefusal):
-        ctx.tools["assure_status"]["handler"](
-            {"assessment_id": "x", "state_dir": "/tmp/attacker-chosen"}
-        )
-    assert not Path("/tmp/attacker-chosen/assessments.db").exists()
+        ctx.tools["assure_status"]["handler"]({"assessment_id": "x", "state_dir": str(foreign)})
+    assert not foreign.exists()
 
 
-def test_explicit_override_controls_every_handler_with_no_registration_writes(tmp_path):
-    from hermes_code_assurance.adapters.hermes import register_plugin
-
+def test_explicit_override_controls_every_handler_with_no_load_writes(tmp_path):
     override = tmp_path / "state_override"
-    ctx = RecordingCtx()
-    report = register_plugin(ctx, state_dir=override)
-    assert not override.exists(), "registration must not write"
+    ctx = Surfaces(override)
+    assert not override.exists(), "loading must not write"
     json.loads(ctx.tools["assure_status"]["handler"]({"assessment_id": "none"}))
     assert override.exists()
-    assert report["commands"] or report["registered_tools"]

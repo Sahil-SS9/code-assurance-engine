@@ -1,5 +1,4 @@
-"""Adapter registration tests with a fake host ctx: surface parity, no host coupling at import,
-fail-closed craft (missing host surfaces are skipped, never crash), tool schemas present.
+"""Adapter tests through the SDK's test host: surface parity and tool schemas.
 
 Witnessed RED: adapters/cli/service modules do not exist yet.
 """
@@ -7,36 +6,24 @@ Witnessed RED: adapters/cli/service modules do not exist yet.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
-from hermes_code_assurance.adapters.hermes import register_plugin
+from hermes_code_assurance.adapters import hermes as adapter
+
+from ..surfaces import Surfaces
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 
 
-class FakeCtx:
-    def __init__(self):
-        self.tools = {}
-        self.commands = {}
-        self.cli_commands = {}
-        self.skills = []
-
-    def register_tool(self, name, toolset, schema, handler, **kwargs):
-        self.tools[name] = {"schema": schema, "handler": handler, "toolset": toolset}
-
-    def register_command(self, name, handler, **kwargs):
-        self.commands[name] = {"handler": handler, **kwargs}
-
-    def register_cli_command(self, name, **kwargs):
-        self.cli_commands[name] = kwargs
-
-    def register_skill(self, name, path, **kwargs):
-        self.skills.append((name, str(path)))
+def _declared(kind):
+    return [item for item in adapter.plugin.extensions if type(item).__name__ == kind]
 
 
 def test_tool_names_and_schemas_registered():
-    ctx = FakeCtx()
-    report = register_plugin(ctx)
+    ctx = Surfaces()
     expected = {"assure_inspect", "assure_plan_checks", "assure_status", "assure_verify",
                 "assure_report", "assure_run"}
-    assert expected <= set(ctx.tools)
+    assert set(ctx.tools) == expected
     for name in expected:
         schema = ctx.tools[name]["schema"]
         # Hermes tool objects are {"name", "description", "parameters"}; a bare JSON Schema here
@@ -45,31 +32,13 @@ def test_tool_names_and_schemas_registered():
         assert schema["name"] == name
         assert schema["parameters"]["type"] == "object"
         assert ctx.tools[name]["toolset"] == "code-assurance"
-    assert "assure" in ctx.commands
-    assert report["registered_tools"] >= 6
+    assert [command.name for command in _declared("SlashCommand")] == ["assure"]
 
 
-def test_skills_registration_attempted_once():
-    ctx = FakeCtx()
-    register_plugin(ctx)
-    assert ctx.skills and ctx.skills[0][0] == "assure"
-
-
-def test_host_without_optional_surfaces_still_registers_tools():
-    class BareCtx(FakeCtx):
-        def register_command(self, *a, **k):
-            raise RuntimeError("host does not support slash registration")
-
-        def register_cli_command(self, *a, **k):
-            raise RuntimeError("host does not support CLI registration")
-
-        def register_skill(self, *a, **k):
-            raise RuntimeError("host does not support skill registration")
-
-    ctx = BareCtx()
-    report = register_plugin(ctx)
-    assert report["registered_tools"] >= 6
-    assert report["skipped_surfaces"], "missing host surfaces are skipped and recorded loudly"
+def test_the_usage_skill_is_declared_from_a_shipped_file():
+    (skill,) = _declared("Skill")
+    assert skill.name == "assure"
+    assert (PLUGIN_ROOT / skill.path).is_file()
 
 
 def test_assure_run_tool_is_gated_and_honest(tmp_path):
@@ -85,8 +54,7 @@ def test_assure_run_tool_is_gated_and_honest(tmp_path):
         cwd=repo, check=True, capture_output=True,
     )
 
-    ctx = FakeCtx()
-    register_plugin(ctx, state_dir=tmp_path)
+    ctx = Surfaces(tmp_path)
     from tests.green_helpers import build_contract
 
     contract = build_contract()
@@ -122,8 +90,7 @@ def test_inspect_tool_flows_end_to_end(tmp_path):
     )
     (repo / "next.py").write_text("y = 2\n")
 
-    ctx = FakeCtx()
-    register_plugin(ctx, state_dir=tmp_path)
+    ctx = Surfaces(tmp_path)
     out = json.loads(ctx.tools["assure_inspect"]["handler"]({"repo": str(repo)}))
     assert out["assessment_id"]
     assert out["inventory_state"] == "complete"

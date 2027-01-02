@@ -1,47 +1,69 @@
-"""Hermes host adapter: register tools / slash command / CLI subcommand / shipped skill.
+"""Hermes host adapter: the tools, the `/assure` slash command, `hermes assure` and the shipped skill, declared with
+the Hermes Python plugin SDK.
 
-Rules: no Hermes imports at module import time; every host surface is capability-probed via
-hasattr and skipped loudly when missing; no load-time scans, no unsolicited model calls, no
-parallel approval service; no registration-time writes. All surfaces call the shared service
+Rules: nothing but declarations at load time; no load-time scans, no unsolicited model calls, no
+parallel approval service; no load-time writes. All surfaces call the shared service
 facade; the state directory is RESOLVED PER CALL through the trusted ladder below and refuses
 loudly (never a bare-home fallback, never a model-chosen path outside the permitted roots).
 """
 
 from __future__ import annotations
 
+import argparse
+import contextlib
+import json
+from collections.abc import Iterator, Mapping
+from contextvars import ContextVar
 from pathlib import Path
+from typing import Any
 
+from hermes_sdk import (
+    CliArgument,
+    CliContext,
+    CliResult,
+    CommandContext,
+    Plugin,
+    Services,
+    ToolCall,
+    ToolParams,
+)
+from pydantic import ConfigDict, Field, create_model
+
+from hermes_code_assurance import cli as cli_mod
+from hermes_code_assurance import service
 from hermes_code_assurance.adapters_scope import SecurityRefusal, StateRootUnavailable
 from hermes_code_assurance.candidate import RefRefused, UnsafeRepoConfig
 
 _TOOLSET = "code-assurance"
-_PLUGIN_DIR_NAME = "code-assurance-engine"
-_REGISTERED_OVERRIDE: Path | None = None  # trusted integration hook, set once at registration
+_REGISTERED_OVERRIDE: Path | None = None  # trusted integration hook
+#: The plugin data folder of the profile whose call is being served (None outside a Hermes call).
+_SERVED_ROOT: ContextVar[Path | None] = ContextVar("code_assurance_served_root", default=None)
+
+plugin = Plugin()
 
 
 def set_state_override(path: Path | str | None) -> None:
-    """Trusted integration override — ONLY the code that registers the plugin may set this.
+    """Trusted integration override — ONLY the code that loads the plugin may set this.
     It is never reachable from model-supplied arguments."""
     global _REGISTERED_OVERRIDE
     _REGISTERED_OVERRIDE = Path(path).resolve() if path is not None else None
 
 
-def _host_plugin_data_root():
-    """Public host-side root: plugins.plugin_storage first, then hermes_constants home.
-    Both import failures are EXPECTED capability probes (outside any Hermes process); they are
-    deliberately silent so the ladder continues, and the exhausted ladder refuses (C4)."""
+@contextlib.contextmanager
+def _serving(services: Services) -> Iterator[None]:
+    """The served profile's plugin data folder is the host root for the calls inside."""
+    token = _SERVED_ROOT.set(Path(services.data_dir))
     try:
-        from plugins.plugin_storage import plugin_data_dir  # type: ignore[import-untyped]
+        yield
+    finally:
+        _SERVED_ROOT.reset(token)
 
-        return Path(plugin_data_dir(_PLUGIN_DIR_NAME))
-    except ImportError:  # expected probe miss outside a Hermes host process
-        pass
-    try:
-        from hermes_constants import get_hermes_home  # type: ignore[import-untyped]
 
-        return Path(get_hermes_home()) / "plugin-data" / _PLUGIN_DIR_NAME
-    except ImportError:
-        return None
+def _host_plugin_data_root() -> Path | None:
+    root = _SERVED_ROOT.get()
+    if root is not None:
+        root.mkdir(parents=True, exist_ok=True)
+    return root
 
 
 def _resolve_state_dir(args_state_dir=None) -> Path:
@@ -71,7 +93,7 @@ def _resolve_state_dir(args_state_dir=None) -> Path:
     if host_root is not None:
         return host_root
     raise StateRootUnavailable(
-        "no trusted plugin data root available (host SDK absent and no registered override): "
+        "no trusted plugin data root available (no Hermes profile and no registered override): "
         "refusing to select a store — no write performed"
     )
 
@@ -90,12 +112,8 @@ def _tool_schemas():
     propagate as SecurityRefusal/StateRootUnavailable/RefRefused — never a silent fallback,
     never a write.
 
-    Each entry registers as a complete Hermes tool object: ``{"name", "description",
-    "parameters"}``. Hermes reads ``name``/``description``/``parameters`` off that object and
-    substitutes an EMPTY parameters object when the key is absent, so handing it a bare JSON
-    Schema reached the model as six tools with no name, no description and no arguments.
+    Each entry is a complete Hermes tool object: ``{"name", "description", "parameters"}``.
     """
-    from hermes_code_assurance import service
 
     def state_root(args):
         return str(_resolve_state_dir(args.get("state_dir")))
@@ -221,6 +239,33 @@ def _tool_schemas():
     }
 
 
+class _Inputs(ToolParams, extra="ignore"):
+    """The model's arguments as sent: the handlers read them, so any value is accepted."""
+
+
+def _declare(name: str, item: Mapping[str, Any]) -> None:
+    schema = item["schema"]
+    required = ConfigDict(json_schema_extra={"required": schema["parameters"]["required"]})
+    base = type(f"_{name}_base", (_Inputs,), {"model_config": required, "__module__": __name__})
+    inputs = create_model(f"_{name}_inputs", __base__=base, **{
+        key: (Any, Field(default_factory=lambda: None, json_schema_extra=dict(spec)))
+        for key, spec in schema["parameters"]["properties"].items()
+    })
+
+    def call(ctx: ToolCall, params: ToolParams) -> str:
+        with _serving(ctx.services):
+            return item["handler"](params.model_dump(exclude_unset=True))
+
+    call.__name__ = name
+    call.__doc__ = schema["description"]
+    call.__annotations__ = {"ctx": ToolCall, "params": inputs, "return": str}
+    plugin.tool(call, toolset=_TOOLSET)
+
+
+for _name, _item in _tool_schemas().items():
+    _declare(_name, _item)
+
+
 def _slash_handler():
     """Slash handler re-resolves the data dir per invocation, same as tools."""
     def handle(raw_args: str) -> str:
@@ -228,9 +273,7 @@ def _slash_handler():
             subcommand = (raw_args or "").split()
             if not subcommand:
                 return "hermes assure — read-only by default; execution stays gated by design."
-            from hermes_code_assurance import cli
-
-            return cli.run(subcommand, state_resolver=_confined_state_dir)
+            return cli_mod.run(subcommand, state_resolver=_confined_state_dir)
         except Exception as exc:  # noqa: BLE001 — surfaces never raise into the host turn
             return f"assure command error: {exc}"
         except SystemExit as exc:  # belt and braces: cli.run's parser never exits, but a
@@ -239,86 +282,64 @@ def _slash_handler():
     return handle
 
 
-def _cli_setup(subparser):
-    """Register the `assure` subcommand tree on the subparser the HOST provides.
-
-    The host calls this with the parser it created for `hermes assure`, so the arguments must be
-    added to THAT object. Building a private parser here left `hermes assure` with no arguments
-    at all while still reporting the surface as registered.
-    """
-    from hermes_code_assurance import cli as cli_mod
-
-    return cli_mod.register_subparsers(subparser)
-
-
-def _cli_handler(args) -> int:
-    """Dispatch `hermes assure <subcommand>` through the shared `cli.dispatch` path.
-
-    Returns a process exit code: 0 on success, 1 on any refusal or failure, so a shell can gate
-    on it. The state root is the trusted plugin data dir unless the subcommand carried an
-    explicit `--state-dir`, which must sit inside a permitted root (same confinement as the tools).
-    """
-    from hermes_code_assurance import cli as cli_mod
-
-    try:
-        print(cli_mod.dispatch(args, state_resolver=_confined_state_dir))
-        return 0
-    except Exception as exc:  # noqa: BLE001 — CLI surfaces report, never traceback
-        print(f"assure error: {type(exc).__name__}: {exc}")
-        return 1
+@plugin.command(
+    "assure",
+    "Code Assurance Engine (read-only default; gated execution).",
+    args_hint="inspect|plan|run|status|verify|report [args]",
+    argument_mode="mixed",
+)
+def _slash(ctx: CommandContext, raw_args: str) -> str:
+    with _serving(ctx.services):
+        return _slash_handler()(raw_args)
 
 
-def register_plugin(ctx, state_dir=None) -> dict:
-    """Register every supported host surface. Fail-closed: missing surfaces skipped + recorded.
-    No writes at registration (C4): the trusted override is recorded for later per-call use."""
-    set_state_override(state_dir)
-    report: dict = {"registered_tools": 0, "skipped_surfaces": [], "commands": []}
-    for name, item in _tool_schemas().items():
-        if callable(getattr(ctx, "register_tool", None)):
-            ctx.register_tool(name, _TOOLSET, item["schema"], item["handler"],
-                              description=item["schema"]["description"])
-            report["registered_tools"] += 1
-        else:
-            report["skipped_surfaces"].append(f"tool:{name}")
+# `hermes assure <subcommand>`, declared from cli.register_subparsers so both surfaces share one tree.
 
-    if callable(getattr(ctx, "register_command", None)):
-        try:
-            ctx.register_command(
-                "assure", _slash_handler(),
-                description="Code Assurance Engine (read-only default; gated execution).",
-                args_hint="inspect|plan|run|status|verify|report [args]",
-                argument_mode="mixed",
+_CLI_HELP = "Code Assurance Engine (read-only default; gated execution)"
+
+
+def _cli_subcommands() -> Iterator[tuple[str, str, list[argparse.Action]]]:
+    """(name, help, arguments) for each subcommand of the shared tree."""
+    tree = cli_mod.register_subparsers(argparse.ArgumentParser(prog="assure"))
+    (subparsers,) = [a for a in tree._actions if isinstance(a, argparse._SubParsersAction)]
+    helps = {choice.dest: choice.help or "" for choice in subparsers._choices_actions}
+    for name, parser in subparsers.choices.items():
+        yield name, helps.get(name, ""), [a for a in parser._actions if not isinstance(a, argparse._HelpAction)]
+
+
+def _declare_cli(name: str, help_text: str, actions: list[argparse.Action]) -> None:
+    arguments = tuple(
+        CliArgument(a.option_strings[0], help=a.help or "", choices=tuple(a.choices or ()), default=a.default)
+        for a in actions
+    )
+
+    def handle(ctx: CliContext, args: Mapping[str, Any]) -> CliResult:
+        missing = [a.option_strings[0] for a in actions if a.required and args.get(a.dest) is None]
+        if missing:
+            return CliResult(
+                f"hermes assure {name}: error: the following arguments are required: {', '.join(missing)}", 2
             )
-            report["commands"].append("assure")
-        except Exception as exc:  # noqa: BLE001 — capability probed, skip surfaced
-            report["skipped_surfaces"].append(f"slash: {exc}")
+        namespace = argparse.Namespace(subcommand=name, **{a.dest: args.get(a.dest) for a in actions})
+        with _serving(ctx.services):
+            try:
+                return CliResult(cli_mod.dispatch(namespace, state_resolver=_confined_state_dir))
+            except Exception as exc:  # noqa: BLE001 — CLI surfaces report, never traceback
+                return CliResult(f"assure error: {type(exc).__name__}: {exc}", 1)
 
-    if callable(getattr(ctx, "register_cli_command", None)):
-        try:
-            ctx.register_cli_command(
-                "assure", help="Code Assurance Engine (read-only default; gated execution)",
-                setup_fn=_cli_setup,
-                handler_fn=_cli_handler,
-                description="Change-assurance engine CLI subcommand tree.",
-            )
-            report["commands"].append("hermes assure")
-        except Exception as exc:  # noqa: BLE001 — capability probed, skip surfaced
-            report["skipped_surfaces"].append(f"cli: {exc}")
+    plugin.cli_command(f"assure {name}", help_text, arguments=arguments)(handle)
 
-    if callable(getattr(ctx, "register_skill", None)):
-        try:
-            skill_path = Path(__file__).resolve().parents[3] / "skills" / "assure" / "SKILL.md"
-            if skill_path.exists():
-                ctx.register_skill("assure", skill_path,
-                                   description="Code Assurance Engine usage skill")
-                report["commands"].append("skill:assure")
-        except Exception as exc:  # noqa: BLE001 — capability probed, skip surfaced
-            report["skipped_surfaces"].append(f"skill: {exc}")
 
-    return report
+@plugin.cli_command("assure", _CLI_HELP)
+def _cli_usage(ctx: CliContext, args: Mapping[str, Any]) -> CliResult:
+    names = ", ".join(name for name, _, _ in _cli_subcommands())
+    return CliResult(f"hermes assure: error: the following arguments are required: subcommand ({names})", 2)
+
+
+for _name, _help, _actions in _cli_subcommands():
+    _declare_cli(_name, _help, _actions)
+
+plugin.skill("assure", "skills/assure/SKILL.md", "Code Assurance Engine usage skill")
 
 
 def _json(value) -> str:
-    import json
-
     return json.dumps(value, sort_keys=True)

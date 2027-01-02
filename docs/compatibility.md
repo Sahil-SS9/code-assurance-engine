@@ -12,7 +12,10 @@ Not yet established (honest unknowns, not zero):
 - Python 3.11/3.12/3.13 installability (no installable-host matrix run in this build).
 - Hermes Desktop compatibility (pkg pyproject version is deliberately not treated as proof).
 
-Known fallback behaviour:
-- Data-dir resolution per call tries `plugins.plugin_storage`; on import failure (e.g. plugin
-  imported outside a Hermes process) falls back to `~/.hermes/plugin-data/<plugin-id>` — that
-  fallback is NOT a sandbox and NOT cross-profile atomic; it exists only so tools can run.
+Needs:
+- Hermes Agent 1.1.0 or newer: the plugin declares itself with the Hermes Python plugin SDK.
+- For the adapter tests, `HERMES_SRC` set to a hermes-agent checkout (`scripts/checks.sh` requires it).
+
+Data folder: each call uses the serving profile's plugin data folder. Outside a Hermes profile there
+is no data root, and the tools refuse rather than fall back to `~/.hermes`.
+
